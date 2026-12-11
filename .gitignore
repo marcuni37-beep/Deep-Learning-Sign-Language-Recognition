@@ -1,0 +1,20 @@
+# Dataset
+data/raw/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model checkpoints
+checkpoints/
+
+# Credentials
+.env
+
+# VS Code
+.vscode/
