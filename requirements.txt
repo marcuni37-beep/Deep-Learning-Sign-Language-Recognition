@@ -1,0 +1,6 @@
+mediapipe>=0.10.14
+pillow
+numpy
+torch
+torchvision
+matplotlib
