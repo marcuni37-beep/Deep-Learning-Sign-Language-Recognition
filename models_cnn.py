@@ -113,5 +113,3 @@ def count_parameters(model, only_trainable=False):
         elif param.requires_grad == True:    # count only the weights that are not frozen
             total = total + param.numel()
     return total
-
-

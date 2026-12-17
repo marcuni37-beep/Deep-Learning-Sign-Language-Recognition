@@ -1,86 +1,126 @@
 """
-STEP 5 - ONE evaluation script for ALL the models (small CNNs, ResNet18, MLP, GNN).
+STEP 5 - ONE evaluation script for ALL models (small CNNs, ResNet18, MLP, GNN).
 
-It reads the predictions files written by the models (path, true, pred) and, for each model:
-    - accuracy: correct answers / ALL the photos. An empty pred (no answer, e.g. MediaPipe found no hand)
-      counts as WRONG: in the real app the user would get no letter either.
-    - coverage: fraction of photos where the model gave an answer (100% for the CNNs)
-    - macro F1: F1 of each letter, then the average (every letter weighs the same)
-    - precision, recall and F1 of each letter (classification report)
-    - confusion matrix: which letters are confused with which (we expect M/N, U/V, A/S/E/T)
-    - some photos where the prediction is wrong (as asked in the Week 3 exercise)
-At the end, one table with all the models: accuracy, coverage, macro F1.
+Input: one or more predictions files in the common format
+    path, true, pred[, confidence]       (pred EMPTY = the model gave no answer)
+plus, if present, the "<file>.meta.json" with parameters / size / speed.
 
-How to run it: write the predictions files in the list below and run
+The SAME rules for everybody:
+  - accuracy       = correct answers / ALL images. An empty pred (e.g. MediaPipe found no hand)
+                     counts as WRONG: in the real app the user would get no letter either.
+  - coverage       = fraction of images where the model gave an answer (100% for CNNs)
+  - macro F1       = F1 computed for each letter, then averaged: every letter weighs the same,
+                     even if we have fewer photos of it
+  - per-letter accuracy and a confusion matrix (which letters are confused with which:
+    we expect pairs like M/N, U/V, A/S/E/T)
+
+How to run it: put the prediction files in PREDICTION_FILES below, then run
     python 05_evaluate.py
+Writes in OUT_DIR:
+    results_table.csv          one row per model: accuracy, coverage, macro F1, parameters, MB, ms/image
+    <model>_per_class.csv      accuracy, precision, recall, F1 for each letter
+    <model>_confusion.png      the confusion matrix (rows = true letter, columns = predicted)
 """
 
-import os
-import pandas as pd
-import matplotlib.pyplot as plt
-from PIL import Image
-from sklearn.metrics import accuracy_score, f1_score, classification_report, ConfusionMatrixDisplay
+import csv
+import json
+from pathlib import Path
 
+import numpy as np
 
-# ---------------- Settings ----------------
-prediction_files = [                       # the predictions of the models we want to compare
-    "predictions/small_ourphotos.csv",
-    "predictions/resnet18_ourphotos.csv",
+# ---- SETTINGS: change these, then run the script ----
+PREDICTION_FILES = [                       # one or more predictions CSV files (any model)
+    "predictions/resnet_v3_test.csv",
+     "predictions/tiny_v4_test.csv",
 ]
-os.makedirs("results", exist_ok=True)      # folder for the figures and the table
+OUT_DIR = "results_test"
 
-results_table = []      # one row for each model
-
-
-for file in prediction_files:
-    name = os.path.basename(file).replace(".csv", "")      # e.g. "small_ourphotos"
-    print(f"\n================ {name} ================")
-
-    # ---- read the predictions ----
-    predictions = pd.read_csv(file, keep_default_na=False)   # keep_default_na=False: an empty pred stays "" (no answer)
-    true = predictions["true"]
-    pred = predictions["pred"].replace("", "none")         # no answer -> "none" (always wrong)
-    letters = sorted(true.unique())                         # the letters in our photos
-
-    # ---- metrics (scikit-learn) ----
-    accuracy = accuracy_score(true, pred)
-    print(f"Accuracy: {100 * accuracy:.1f}%   Coverage: {100 * coverage:.1f}%   Macro F1: {macro_f1:.3f}")
-
-    # precision, recall and F1 of each letter
-    print(classification_report(true, pred, labels=letters, zero_division=0))
-
-    # ---- confusion matrix (rows = true letter, columns = predicted letter) ----
-    fig, ax = plt.subplots(figsize=(10, 10))
-    ConfusionMatrixDisplay.from_predictions(true, pred, ax=ax, colorbar=False)
-    plt.savefig(f"results/{name}_confusion.png")
-
-    # ---- some photos where the prediction is wrong  ----
-    wrong = predictions[true != pred]
-    if len(wrong) > 0:
-        n = min(6, len(wrong))                 # at most 6 photos
-        fig, axes = plt.subplots(1, n, figsize=(12, 3))
-        if n == 1:
-            axes = [axes]                      # with only 1 photo, axes is not a list
-        for i in range(n):
-            row = wrong.iloc[i]                # the i-th wrong photo
-            axes[i].imshow(Image.open(row["path"]))
-            axes[i].set_title(f"True: {row['true']}\nPredicted: {row['pred'] or 'none'}")
-            axes[i].axis('off')
-        plt.tight_layout()
-        plt.savefig(f"results/{name}_wrong.png")
-        plt.show()
-
-    # ---- one row of the final table ----
-    results_table.append({
-        "model": name,
-        "accuracy": round(accuracy, 3),
-        "coverage": round(coverage, 3),
-        "macro_F1": round(macro_f1, 3),
-    })
+NO_ANSWER = "(none)"   # column of the confusion matrix for "no answer"
 
 
-# ---------------- Table with all the models ----------------
-results_table = pd.DataFrame(results_table)
-print("\n", results_table)
-results_table.to_csv("results/results_table.csv", index=False)
-print("Table saved in results/results_table.csv")
+def read_predictions(path):
+    with open(path, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    true = [r["true"] for r in rows]
+    pred = [r["pred"].strip() or NO_ANSWER for r in rows]
+    return true, pred
+
+
+def evaluate(true, pred):
+    classes = sorted(set(true))                       # the letters present in this test set
+    cols = classes + sorted(set(pred) - set(classes))  # wrong letters not in the test set + (none)
+    ci, cj = {c: i for i, c in enumerate(classes)}, {c: j for j, c in enumerate(cols)}
+    cm = np.zeros((len(classes), len(cols)), dtype=int)
+    for t, p in zip(true, pred):
+        cm[ci[t], cj[p]] += 1
+
+    per_class = []
+    for c in classes:
+        tp = cm[ci[c], cj[c]]
+        n_true = cm[ci[c]].sum()                                  # images of letter c
+        n_pred = cm[:, cj[c]].sum()                               # times the model said c
+        recall = tp / n_true if n_true else 0.0                   # = accuracy on letter c
+        precision = tp / n_pred if n_pred else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        per_class.append({"letter": c, "n": int(n_true), "accuracy": round(recall, 4),
+                          "precision": round(precision, 4), "f1": round(f1, 4)})
+
+    n = len(true)
+    summary = {
+        "n_images": n,
+        "accuracy": round(sum(t == p for t, p in zip(true, pred)) / n, 4),
+        "coverage": round(sum(p != NO_ANSWER for p in pred) / n, 4),
+        "macro_f1": round(float(np.mean([r["f1"] for r in per_class])), 4),
+    }
+    return summary, per_class, cm, classes, cols
+
+
+def plot_confusion(cm, rows, cols, title, path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    norm = cm / np.maximum(cm.sum(1, keepdims=True), 1)          # each row as a fraction
+    fig, ax = plt.subplots(figsize=(0.32 * len(cols) + 2, 0.32 * len(rows) + 1.5))
+    im = ax.imshow(norm, cmap="Blues", vmin=0, vmax=1)
+    ax.set_xticks(range(len(cols)), cols, rotation=90, fontsize=7)
+    ax.set_yticks(range(len(rows)), rows, fontsize=7)
+    ax.set_xlabel("predicted"); ax.set_ylabel("true"); ax.set_title(title, fontsize=9)
+    fig.colorbar(im, fraction=0.03)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def main():
+    out = Path(OUT_DIR)
+    out.mkdir(parents=True, exist_ok=True)
+
+    table = []
+    for f in PREDICTION_FILES:
+        name = Path(f).stem
+        true, pred = read_predictions(f)
+        summary, per_class, cm, rows, cols = evaluate(true, pred)
+        meta_file = Path(str(f) + ".meta.json")
+        meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
+        table.append({"predictions": name, **summary,
+                      **{k: meta.get(k, "") for k in ["model", "n_params", "file_MB", "ms_per_image"]}})
+        with open(out / f"{name}_per_class.csv", "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(per_class[0].keys()))
+            w.writeheader(); w.writerows(per_class)
+        try:
+            plot_confusion(cm, rows, cols, f"{name}  acc={summary['accuracy']:.2f}", out / f"{name}_confusion.png")
+        except ImportError:
+            pass
+        worst = sorted(per_class, key=lambda r: r["accuracy"])[:3]
+        print(f"{name}: accuracy {summary['accuracy']:.3f}  coverage {summary['coverage']:.3f}  "
+              f"macro F1 {summary['macro_f1']:.3f}   hardest letters: "
+              + ", ".join(f"{r['letter']} ({r['accuracy']:.2f})" for r in worst))
+
+    with open(out / "results_table.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(table[0].keys()))
+        w.writeheader(); w.writerows(table)
+    print(f"table saved in {out / 'results_table.csv'}")
+
+
+if __name__ == "__main__":
+    main()

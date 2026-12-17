@@ -33,9 +33,14 @@ from models_cnn import build_model, count_parameters
 
 torch.manual_seed(0)    # same random numbers every time -> results can be repeated
 
-# Get cpu or gpu device for training (as in the Week 3 exercise)
-device = "cuda" if torch.cuda.is_available() else "cpu"
-print(f"Using {device} device")
+# GPU on Colab (cuda), Apple chip on a Mac (mps), otherwise CPU
+if torch.cuda.is_available():
+    device = "cuda"
+elif torch.backends.mps.is_available():
+     device = "mps"
+else:
+     device = "cpu"
+
 
 # lists where we store loss and accuracy of every epoch (as in the Week 3 exercise)
 train_losses = []
@@ -99,16 +104,17 @@ def val(dataloader, model, loss_fn):
 
 
 # ---------------- Settings (as in the Week 6 exercise: simple variables at the top) ----------------
-data_dir = "data/asl_alphabet_train/asl_alphabet_train"   # the dataset in the folder "data" of the project
+data_dir = "/Users/emmaborchini/Downloads/asl_dataset"  # the dataset in the folder "data" of the project
 model_name = "resnet18"
-num_epochs = 15           # maximum number of epochs (as in the Week 6 exercise): early stopping can stop before
+num_epochs = 30           # maximum number of epochs (as in the Week 6 exercise): early stopping can stop before
 batch_size = 32           # number of images in each batch (images are bigger than for the small CNN)
-learning_rate = 0.001     # as in Week 6, slide 29 (use 0.0001 if fine_tune = True)
+learning_rate = 0.0001     # as in Week 6, slide 29 (use 0.0001 if fine_tune = True)
+weight_decay = 1e-4
 momentum = 0.9            # as in Week 6, slide 29
-patience = 3              # early stopping: stop after 3 epochs without improvement of the validation loss
+patience = 5              # early stopping: stop after 3 epochs without improvement of the validation loss
 augment = True            # True = train with data augmentation, False = without (experiment)
-fine_tune = False         # False = train only the last layer (fc); True = train also the last block (layer4)
-frames_every = 3          # keep 1 frame every 3 (as the small CNN). Use 9 to have 3 times fewer images (faster)
+fine_tune = True         # False = train only the last layer (fc); True = train also the last block (layer4)
+frames_every = 1          # keep 1 frame every 3 (as the small CNN). Use 9 to have 3 times fewer images (faster)
 
 # names of the files where we save the best network and the curves, e.g. best_resnet18.pt
 experiment = model_name
@@ -116,9 +122,9 @@ if fine_tune == True:
     experiment = experiment + "_finetune"
 if augment == False:
     experiment = experiment + "_noaug"
+experiment = experiment + "_v2"     # NEW: layer3 + layer4, lr 0.001 with StepLR, all images, new augmentation
 checkpoint_file = "best_" + experiment + ".pt"
 curves_file = "curves_" + experiment + ".png" #solo per salvare il nome in base a se c'è fine tuning o augmentation
-
 
 # ---------------- Data  ----------------
 # Data augmentation and normalization for training
@@ -132,9 +138,13 @@ if augment == False:                          # experiment without data augmenta
     data_transforms['train'] = dc.resnet_val_transform
 
 # Create training and validation datasets
-# (the same block split of the small CNN, so that the two CNNs see the same images)
-train_paths, train_labels = dc.block_split(data_dir, 'train', every=frames_every)
-val_paths, val_labels = dc.block_split(data_dir, 'val', every=frames_every)
+# (the same split by person of the small CNN: persons 1-6 train, 7-8 validation;
+#  the test persons 9-10 are NOT used here)
+train_paths, train_labels = dc.person_split(data_dir, 'train')
+val_paths, val_labels = dc.person_split(data_dir, 'val')
+# keep 1 training image every 'frames_every' (faster); validation uses all the images, as the small CNN
+train_paths = train_paths[::frames_every]
+train_labels = train_labels[::frames_every]
 # cache=False: the images are opened during training and not kept in memory
 # (at 224x224 all the images in memory would need a few GB of RAM)
 image_datasets = {
@@ -145,7 +155,7 @@ image_datasets = {
 }
 
 # Create training and validation dataloaders
-dataloaders_dict = {x: DataLoader(image_datasets[x], batch_size=batch_size, shuffle=True) for x in ['train', 'val']}
+dataloaders_dict = {x: DataLoader(image_datasets[x], batch_size=batch_size, shuffle=True, num_workers=0) for x in ['train', 'val']}
 
 
 # ---------------- Check some of the properties of the data set  ----------------
@@ -186,6 +196,8 @@ model_ft = build_model(model_name, len(classes))
 
 # fine tuning : train also the last block of the network (layer4)
 if fine_tune == True:
+    for param in model_ft.layer3.parameters():
+        param.requires_grad = True
     for param in model_ft.layer4.parameters():
         param.requires_grad = True
 
@@ -206,12 +218,13 @@ for name, param in model_ft.named_parameters():
 
 # ---------------- Loss function and optimizer ----------------
 # Defining a loss function: classification cross-entropy 
-loss_fn = nn.CrossEntropyLoss()
+loss_fn = nn.CrossEntropyLoss(label_smoothing=0.1)  # label smoothing to reduce overfitting (Week 6, slide 29)
 
 # SGD with momentum, only for the parameters that are not frozen 
-optimizer_ft = optim.SGD(params_to_update, lr=learning_rate, momentum=momentum)
+optimizer_ft = optim.SGD(params_to_update, lr=learning_rate, momentum=momentum, weight_decay=weight_decay)
 
-
+# Decay LR by a factor of 0.1 every 7 epochs 
+exp_lr_scheduler = optim.lr_scheduler.StepLR(optimizer_ft, step_size=7, gamma=0.1)
 # ---------------- Training with early stopping ----------------
 best_val_loss = float("inf")       # best validation loss so far ("infinite" at the start, so the first epoch is always better)
 epochs_without_improvement = 0     # how many epochs in a row without improvement
@@ -220,6 +233,7 @@ for t in range(num_epochs):
     print(f"Epoch {t+1}\n-------------------------------")
     train(dataloaders_dict['train'], model_ft, loss_fn, optimizer_ft)
     val(dataloaders_dict['val'], model_ft, loss_fn)
+    exp_lr_scheduler.step()
 
     # Early stopping : save the weights if the validation loss is the best so far
     if val_losses[-1] < best_val_loss:
