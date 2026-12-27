@@ -22,11 +22,7 @@ def preprocess(path, img_size=IMG_SIZE):
     img.draft("RGB", (4 * img_size, 4 * img_size))   # NEW: the phone photos are very big; for JPG files this reads them directly at a smaller size (much faster, same result after the resize)
     img = ImageOps.exif_transpose(img).convert("RGB") #ATTENZIONE:phone photos are often saved sideways with a hidden EXIF note "rotate me": exif_transpose applies it (if there is no note, it does nothing)
     #for our photos we have to cut the image to obtain a square and then obtain the same dimension 64x64
-    w, h = img.size
-    side = min(w, h)
-    left, top = (w - side) // 2, (h - side) // 2
-    img = img.crop((left, top, left + side, top + side))
-    img = img.resize((img_size, img_size), Image.BILINEAR) #mean of the closest pixel, to obtain a smallest image with correct pixels
+    img = ImageOps.pad(img, (img_size, img_size), Image.BILINEAR) #keep the whole hand and add black borders to make the image square   
     return np.array(img) #return the image as a numpy array (row, column, channel)
 
 to_tensor = transforms.ToTensor()
@@ -146,11 +142,8 @@ TEST_PERSONS = [9, 10]               # 2 people: used ONLY ONCE, at the very end
 IMAGES_PER_PERSON = 100              # the dataset page: 100 photos per person for each letter
 
 def list_images(data_dir, letter):
-    """All the photos of one letter, sorted by the number in the file name (frame_number above)."""
-    folder = Path(data_dir, letter)
-    if not folder.exists():                      # in case the folders are called a, b, c ... instead of A, B, C ...
-        folder = Path(data_dir, letter.lower())
-    images = [p for p in folder.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png")]
+    """All the photos of one letter (also inside sub-folders), sorted by the number in the file name."""
+    images = list(Path(data_dir).rglob(f"P*_{letter}_*.jpg"))
     return sorted(images, key=frame_number)
 
 def person_number(position):
@@ -167,8 +160,9 @@ def person_split(data_dir, split):
         images = list_images(data_dir, letter)
         if len(images) != 10 * IMAGES_PER_PERSON:   # if this happens, the "100 photos per person" assumption is wrong
             print(f"  WARNING: letter {letter} has {len(images)} photos, not {10 * IMAGES_PER_PERSON}")
-        for position, img in enumerate(images):
-            if person_number(position) in persons:
+        for img in images:
+            person = int(img.stem.split("_")[0].replace("P", ""))   # "P1_A_1" -> 1
+            if person in persons:        
                 paths.append(str(img))
                 labels.append(letter)
     return paths, labels
