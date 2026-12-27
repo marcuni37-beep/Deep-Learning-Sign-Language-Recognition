@@ -1,6 +1,8 @@
-mediapipe>=0.10.14
-pillow
-numpy
 torch
 torchvision
+numpy
+pandas
 matplotlib
+pillow
+gradio
+mediapipe
