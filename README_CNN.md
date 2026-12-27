@@ -13,5 +13,4 @@ Split by person: 1-6 training, 7-8 validation, 9-10 test.
 | medium | 395,544 | 84.3% |
 | ResNet18 | 11,188,824 | 86.4% |
 
-The trained models (`.pt`) are not in this repository because they are too big. The demo needs them in the same folders used by the notebook.False` in `03_train_cnn.py`) sulla taglia small: mostra quanto aiuta su persone nuove.
-3. (se c'è tempo) 64 px contro 96 px: cambiare `IMG_SIZE = 96` in `processing_common.py`.
+The trained models (`.pt`) are not in this repository because they are too big. The demo needs them in the same folders used by the notebook.
